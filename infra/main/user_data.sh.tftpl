@@ -1,0 +1,71 @@
+#!/bin/bash
+# First-boot setup: swap, AWS CLI, k3s, and a timer that refreshes the ECR
+# pull secret (ECR tokens expire every 12h). No `dollar-brace` is used below
+# on purpose, so Terraform's templating does not touch the shell variables.
+set -euxo pipefail
+exec > >(tee /var/log/user-data.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+
+# --- swap: a safety net while ffmpeg and Kafka share the box
+fallocate -l 2G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+
+apt-get update
+apt-get install -y unzip curl
+
+# --- AWS CLI v2 (used by the ECR refresh and the deploy script)
+curl -sSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp
+/tmp/aws/install
+
+# --- persistent app data (database + uploads), shared by core-service and media-worker
+mkdir -p /opt/media-pipeline/data/db /opt/media-pipeline/data/media
+
+# --- k3s (single node Kubernetes, ships Traefik ingress + local storage)
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - --write-kubeconfig-mode 644
+until /usr/local/bin/kubectl get nodes 2>/dev/null | grep -q ' Ready'; do sleep 3; done
+
+# --- ECR pull secret refresher
+cat > /usr/local/bin/refresh-ecr-secret.sh <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+export PATH=$PATH:/usr/local/bin
+TOKEN=$(aws ecr get-login-password --region ${region})
+kubectl create namespace media-pipeline --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n media-pipeline create secret docker-registry ecr-creds \
+  --docker-server=${registry} --docker-username=AWS --docker-password="$TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+SCRIPT
+chmod +x /usr/local/bin/refresh-ecr-secret.sh
+
+cat > /etc/systemd/system/ecr-refresh.service <<'UNIT'
+[Unit]
+Description=Refresh ECR pull secret for k3s
+After=k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/refresh-ecr-secret.sh
+UNIT
+
+cat > /etc/systemd/system/ecr-refresh.timer <<'UNIT'
+[Unit]
+Description=Refresh ECR pull secret every 6 hours
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now ecr-refresh.timer
+/usr/local/bin/refresh-ecr-secret.sh || true
+
+echo "bootstrap finished" > /var/lib/media-pipeline-ready

@@ -1,0 +1,17 @@
+# k3s ships Traefik, exposed on the node's ports 80/443. No host rule, so the
+# app answers on the Elastic IP directly. For HTTPS later, add a host + TLS here.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

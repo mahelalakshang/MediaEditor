@@ -1,0 +1,60 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      # CMake 4 dropped support for projects declaring cmake_minimum_required < 3.5,
+      # which breaks the vendored librdkafka build (rdkafka cmake-build).
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev zlib1g-dev libcurl4-openssl-dev
+      - name: cargo check
+        run: |
+          set -o pipefail
+          cargo check --workspace 2>&1 | tee /tmp/check.log || {
+            echo "::error title=cargo check failed::$(sed 's/\x1b\[[0-9;]*m//g' /tmp/check.log | grep -v -E '= None$|Building C object|Compiling|Checking' | tail -30 | tr '\n' '|' | cut -c1-3500)"
+            exit 1
+          }
+
+  node:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        project: [services/bff, apps/frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+      - run: npm ci
+        working-directory: ${{ matrix.project }}
+      - run: npm run build
+        working-directory: ${{ matrix.project }}
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive infra
+      - name: validate
+        run: |
+          for d in infra/bootstrap infra/main; do
+            terraform -chdir=$d init -backend=false -input=false
+            terraform -chdir=$d validate
+          done
+      - name: kubernetes manifests build
+        run: kubectl kustomize k8s > /dev/null

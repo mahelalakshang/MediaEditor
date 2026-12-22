@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: core-service
+spec:
+  replicas: 1 # SQLite: exactly one writer-owner
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: core-service }
+  template:
+    metadata:
+      labels: { app: core-service }
+    spec:
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ecr-creds
+      containers:
+        - name: core-service
+          image: __REGISTRY__/media-pipeline/core-service:__TAG__
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: grpc, containerPort: 50051 }
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: KAFKA_BROKERS, value: "kafka:9092" }
+            - { name: PORT, value: "8080" }
+            - { name: GRPC_PORT, value: "50051" }
+            - { name: RUST_LOG, value: info }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 384Mi }
+      volumes:
+        - name: data
+          hostPath:
+            path: /opt/media-pipeline/data
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-service
+spec:
+  selector: { app: core-service }
+  ports:
+    - { name: http, port: 8080, targetPort: 8080 }
+    - { name: grpc, port: 50051, targetPort: 50051 }

@@ -19,7 +19,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y cmake protobuf-compiler
-      - run: cargo check --workspace
+      - name: cargo check
+        run: |
+          set -o pipefail
+          cargo check --workspace 2>&1 | tee /tmp/check.log || {
+            echo "::error title=cargo check failed::$(grep -E '^(error|warning: build failed)|panicked|failed to|CMake Error' /tmp/check.log | head -15 | tr '\n' '|' | cut -c1-1500)"
+            exit 1
+          }
 
   node:
     runs-on: ubuntu-latest

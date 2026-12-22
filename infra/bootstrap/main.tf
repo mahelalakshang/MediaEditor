@@ -32,6 +32,16 @@ locals {
   account_id  = data.aws_caller_identity.current.account_id
   bucket_name = "${var.project}-tfstate-${local.account_id}"
   repos       = ["core-service", "media-worker", "bff", "frontend"]
+
+  # GitHub's OIDC "sub" claim comes in two shapes: the classic
+  # "repo:owner/name:..." and the newer ID-based "repo:owner@ID/name@ID:..."
+  # (immutable across renames). Accept both so it works either way.
+  gh_owner = split("/", var.github_repo)[0]
+  gh_name  = split("/", var.github_repo)[1]
+  gh_sub_prefix = [
+    "repo:${var.github_repo}",
+    "repo:${local.gh_owner}@${var.github_owner_id}/${local.gh_name}@${var.github_repo_id}",
+  ]
 }
 
 # ---------------------------------------------------------------- S3 bucket
@@ -150,7 +160,7 @@ data "aws_iam_policy_document" "deploy_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/heads/main"]
+      values   = [for p in local.gh_sub_prefix : "${p}:ref:refs/heads/main"]
     }
   }
 }
@@ -231,7 +241,7 @@ data "aws_iam_policy_document" "infra_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:environment:infra"]
+      values   = [for p in local.gh_sub_prefix : "${p}:environment:infra"]
     }
   }
 }

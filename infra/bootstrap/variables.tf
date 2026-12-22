@@ -19,3 +19,15 @@ variable "create_oidc_provider" {
   type        = bool
   default     = true
 }
+
+variable "github_owner_id" {
+  description = "Numeric GitHub id of the repo owner (appears in the OIDC sub claim)"
+  type        = string
+  default     = "52398643"
+}
+
+variable "github_repo_id" {
+  description = "Numeric GitHub id of the repository (appears in the OIDC sub claim)"
+  type        = string
+  default     = "1330930367"
+}

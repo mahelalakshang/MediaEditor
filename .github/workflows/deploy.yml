@@ -1,0 +1,106 @@
+name: deploy
+# Build the 4 images, push to ECR, then roll them out on the k3s server via SSM.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["infra/**", "docs/**", "*.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: core-service, context: ".", file: services/core-service/Dockerfile }
+          - { name: media-worker, context: ".", file: services/media-worker/Dockerfile }
+          - { name: bff, context: ".", file: services/bff/Dockerfile }
+          - { name: frontend, context: apps/frontend, file: apps/frontend/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/media-pipeline/${{ matrix.name }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/media-pipeline/${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+  rollout:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload manifests
+        run: |
+          tar czf bundle.tgz k8s scripts/remote-deploy.sh
+          aws s3 cp bundle.tgz "s3://${{ vars.TF_STATE_BUCKET }}/deploy/${{ github.sha }}/bundle.tgz" --only-show-errors
+
+      - name: Find the server
+        id: server
+        run: |
+          ID=$(aws ec2 describe-instances \
+            --filters "Name=tag:Project,Values=media-pipeline" "Name=instance-state-name,Values=running" \
+            --query 'Reservations[0].Instances[0].InstanceId' --output text)
+          if [ -z "$ID" ] || [ "$ID" = "None" ]; then
+            echo "No running server found. Run the 'infra' workflow with action=apply first."; exit 1
+          fi
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the SSM agent
+        run: |
+          for i in $(seq 1 60); do
+            S=$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=${{ steps.server.outputs.id }}" \
+              --query 'InstanceInformationList[0].PingStatus' --output text)
+            [ "$S" = "Online" ] && exit 0
+            echo "SSM status: $S (try $i/60)"; sleep 10
+          done
+          echo "SSM agent never came online"; exit 1
+
+      - name: Roll out
+        run: |
+          REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com
+          URI="s3://${{ vars.TF_STATE_BUCKET }}/deploy/${{ github.sha }}/bundle.tgz"
+          INSTANCE="${{ steps.server.outputs.id }}"
+          SCRIPT="set -e; aws s3 cp $URI /tmp/bundle.tgz --only-show-errors; mkdir -p /tmp/rd && tar xzf /tmp/bundle.tgz -C /tmp/rd scripts/remote-deploy.sh; bash /tmp/rd/scripts/remote-deploy.sh $URI $REGISTRY ${{ github.sha }}"
+          PARAMS=$(jq -n --arg c "$SCRIPT" '{commands: [$c]}')
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE" \
+            --document-name AWS-RunShellScript \
+            --timeout-seconds 1200 \
+            --parameters "$PARAMS" \
+            --query 'Command.CommandId' --output text)
+          echo "command: $CMD_ID"
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "$INSTANCE" || true
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE" \
+            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE" --query Status --output text)
+          [ "$STATUS" = "Success" ]

@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bff
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: bff }
+  template:
+    metadata:
+      labels: { app: bff }
+    spec:
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ecr-creds
+      containers:
+        - name: bff
+          image: __REGISTRY__/media-pipeline/bff:__TAG__
+          ports:
+            - containerPort: 3000
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: CORE_GRPC_URL, value: "core-service:50051" }
+            - { name: CORE_REST_URL, value: "http://core-service:8080" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 3000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 3000 }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bff
+spec:
+  selector: { app: bff }
+  ports:
+    - { port: 3000, targetPort: 3000 }

@@ -6,3 +6,14 @@ data/
 *.db
 *.db-shm
 *.db-wal
+
+aws_details.txt
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+tfplan
+.terraform.lock.hcl

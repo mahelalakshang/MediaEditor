@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-worker
+spec:
+  replicas: 1 # shares the SQLite file with core-service on the same node
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: media-worker }
+  template:
+    metadata:
+      labels: { app: media-worker }
+    spec:
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ecr-creds
+      initContainers:
+        # core-service owns the SQLite migrations; the worker must not start first.
+        - name: wait-for-core
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until wget -qO- http://core-service:8080/healthz; do echo waiting for core-service; sleep 2; done
+      containers:
+        - name: media-worker
+          image: __REGISTRY__/media-pipeline/media-worker:__TAG__
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: KAFKA_BROKERS, value: "kafka:9092" }
+            - { name: RUST_LOG, value: info }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 1536Mi } # ffmpeg bursts
+      volumes:
+        - name: data
+          hostPath:
+            path: /opt/media-pipeline/data
+            type: DirectoryOrCreate

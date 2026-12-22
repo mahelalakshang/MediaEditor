@@ -10,6 +10,10 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    env:
+      # CMake 4 dropped support for projects declaring cmake_minimum_required < 3.5,
+      # which breaks the vendored librdkafka build (rdkafka cmake-build).
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

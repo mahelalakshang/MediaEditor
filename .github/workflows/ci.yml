@@ -23,7 +23,7 @@ jobs:
         run: |
           set -o pipefail
           cargo check --workspace 2>&1 | tee /tmp/check.log || {
-            echo "::error title=cargo check failed::$(sed 's/\x1b\[[0-9;]*m//g' /tmp/check.log | grep -v -E '^\s*(Compiling|Checking|Downloaded|Downloading)' | grep -i -E 'cmake|error|fatal|not found|could not|--- stderr' | head -25 | tr '\n' '|' | cut -c1-3000)"
+            echo "::error title=cargo check failed::$(sed 's/\x1b\[[0-9;]*m//g' /tmp/check.log | grep -v -E '= None$|Building C object|Compiling|Checking' | tail -30 | tr '\n' '|' | cut -c1-3500)"
             exit 1
           }
 
